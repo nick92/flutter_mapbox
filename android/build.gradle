@@ -76,11 +76,14 @@ android {
         implementation "androidx.appcompat:appcompat:1.7.0"
         implementation "com.google.android.material:material:1.12.0"
 
-        implementation "com.mapbox.navigationcore:android:3.23.0"
-        implementation "com.mapbox.navigationcore:ui-components:3.23.0"
-        implementation "com.mapbox.navigationcore:ui-maps:3.23.0"
-        implementation "com.mapbox.navigationcore:tripdata:3.23.0"
-        implementation "com.mapbox.navigationcore:voice:3.23.0"
+        // The -ndk27 builds: native libraries aligned for 16 KB memory pages,
+        // which Google Play requires (targetSdk 35+). Same API as the plain
+        // artifacts; they pull in the matching Maps SDK (android-ndk27).
+        implementation "com.mapbox.navigationcore:android-ndk27:3.23.0"
+        implementation "com.mapbox.navigationcore:ui-components-ndk27:3.23.0"
+        implementation "com.mapbox.navigationcore:ui-maps-ndk27:3.23.0"
+        implementation "com.mapbox.navigationcore:tripdata-ndk27:3.23.0"
+        implementation "com.mapbox.navigationcore:voice-ndk27:3.23.0"
     }
 }
 
