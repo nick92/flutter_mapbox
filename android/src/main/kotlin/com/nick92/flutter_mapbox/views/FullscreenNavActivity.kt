@@ -29,7 +29,8 @@ import com.mapbox.geojson.Point
 import com.mapbox.maps.EdgeInsets
 import com.mapbox.maps.Style
 import com.mapbox.maps.plugin.PuckBearing
-import com.mapbox.maps.plugin.locationcomponent.createDefault2DPuck
+import com.mapbox.maps.ImageHolder
+import com.mapbox.maps.plugin.LocationPuck2D
 import com.mapbox.maps.plugin.locationcomponent.location
 import com.mapbox.maps.plugin.animation.camera
 import com.mapbox.navigation.base.extensions.applyDefaultNavigationOptions
@@ -257,7 +258,13 @@ class FullscreenNavActivity : AppCompatActivity() {
             routeLineView = MapboxRouteLineView(RouteLineLayers.viewOptions(this, style))
             binding.mapView.location.apply {
                 setLocationProvider(navigationLocationProvider)
-                locationPuck = createDefault2DPuck(withBearing = true)
+                // Mapbox's navigation arrow (as in their camera-transitions
+                // example), turned to the direction of travel.
+                locationPuck = LocationPuck2D(
+                    bearingImage = ImageHolder.from(
+                        com.mapbox.navigation.ui.components.R.drawable.mapbox_navigation_puck_icon
+                    )
+                )
                 puckBearing = PuckBearing.COURSE
                 puckBearingEnabled = true
                 enabled = true
