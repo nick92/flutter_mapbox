@@ -31,6 +31,8 @@ import com.mapbox.maps.Style
 import com.mapbox.maps.plugin.PuckBearing
 import com.mapbox.maps.ImageHolder
 import com.mapbox.maps.plugin.LocationPuck2D
+import com.mapbox.maps.plugin.compass.compass
+import com.mapbox.maps.plugin.scalebar.scalebar
 import com.mapbox.maps.plugin.locationcomponent.location
 import com.mapbox.maps.plugin.animation.camera
 import com.mapbox.navigation.base.extensions.applyDefaultNavigationOptions
@@ -132,7 +134,9 @@ class FullscreenNavActivity : AppCompatActivity() {
     // Set on final-destination arrival. Decides whether closing this screen
     // reports NAVIGATION_FINISHED or NAVIGATION_CANCELLED.
     private var arrived = false
-    private var isVoiceInstructionsMuted = true
+    // Starts from whether the app asked for voice instructions; setupUI shows
+    // it on the sound button and sets the player's volume to match.
+    private var isVoiceInstructionsMuted = !FlutterMapboxPlugin.voiceInstructionsEnabled
 
     @SuppressLint("MissingPermission")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -283,15 +287,28 @@ class FullscreenNavActivity : AppCompatActivity() {
     private fun setupUI() {
         binding.stop.setOnClickListener { finish() }
 
+        // No compass or scale bar over turn-by-turn — the maneuver banner and
+        // trip progress are what the driver needs.
+        binding.mapView.compass.enabled = false
+        binding.mapView.scalebar.enabled = false
+
+        // Show the real state as soon as the screen opens; before, the button
+        // drew its default icon until first tapped, and that tap looked like
+        // it did nothing.
+        applyVoiceMuted()
         binding.soundButton.setOnClickListener {
             isVoiceInstructionsMuted = !isVoiceInstructionsMuted
-            if (isVoiceInstructionsMuted) {
-                binding.soundButton.mute()
-                voiceInstructionsPlayer.volume(SpeechVolume(0f))
-            } else {
-                binding.soundButton.unmute()
-                voiceInstructionsPlayer.volume(SpeechVolume(1f))
-            }
+            applyVoiceMuted()
+        }
+    }
+
+    private fun applyVoiceMuted() {
+        if (isVoiceInstructionsMuted) {
+            binding.soundButton.mute()
+            voiceInstructionsPlayer.volume(SpeechVolume(0f))
+        } else {
+            binding.soundButton.unmute()
+            voiceInstructionsPlayer.volume(SpeechVolume(1f))
         }
     }
 
