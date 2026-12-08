@@ -1,5 +1,6 @@
 package com.nick92.flutter_mapbox
 
+import org.json.JSONObject
 import android.Manifest
 import android.app.Activity
 import android.app.Application
@@ -500,7 +501,7 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
             val latitude = poi["Latitude"] as Double
             val longitude = poi["Longitude"] as Double
 
-            if (!alwaysVisible && containsName(id)) continue
+            if (!alwaysVisible && containsPoi(groupName, id)) continue
 
             val pointAnnotationOptions = PointAnnotationOptions()
                 .withPoint(Point.fromLngLat(longitude, latitude))
@@ -563,12 +564,10 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
         listOfPoints.removeAll { it.groupName == groupName }
     }
 
-    private fun containsName(nameToCheck: String): Boolean {
-        for (point in listOfPoints) {
-            if (point.id == nameToCheck) return true
-        }
-        return false
-    }
+    // Ids are only unique within a group (a truck stop and a restriction can
+    // both be "12"), so a duplicate is the same id in the same group.
+    private fun containsPoi(groupName: String, id: String): Boolean =
+        listOfPoints.any { it.groupName == groupName && it.id == id }
 
     private fun selectRoute(methodCall: MethodCall, result: MethodChannel.Result) {
         val arguments = methodCall.arguments as? Map<*, *>
@@ -1088,14 +1087,16 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
         false
     }
 
+    // Sends {"group", "id"} of the tapped POI with annotation_tapped.
     private val onPointAnnotationClickListener = OnPointAnnotationClickListener { annotation ->
-        val point = listOfPoints.filter {
-            it.pointAnnotationOptions!!.getPoint()!!.latitude() == annotation.point.latitude() &&
-                    it.pointAnnotationOptions!!.getPoint()!!.longitude() == annotation.point.longitude()
-        }
+        val point = listOfPoints.firstOrNull {
+            it.pointAnnotationOptions?.getPoint()?.latitude() == annotation.point.latitude() &&
+                    it.pointAnnotationOptions?.getPoint()?.longitude() == annotation.point.longitude()
+        } ?: return@OnPointAnnotationClickListener false
 
-        selectedAnnotation = point.first().id
-        PluginUtilities.sendEvent(MapBoxEvents.ANNOTATION_TAPPED)
+        selectedAnnotation = point.id
+        val data = JSONObject().put("group", point.groupName).put("id", point.id).toString()
+        PluginUtilities.sendEvent(MapBoxEvents.ANNOTATION_TAPPED, data)
         false
     }
 

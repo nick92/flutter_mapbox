@@ -576,14 +576,19 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
 }
 
 extension FlutterMapboxNavigationView: AnnotationInteractionDelegate {
+    // Sends {"group", "id"} of the tapped POI with annotation_tapped.
     public func annotationManager(_ manager: AnnotationManager, didDetectTappedAnnotations annotations: [Annotation]) {
-        for group in pois {
-            for annotation in group.annotation where annotation.id == annotations[0].id {
-                _selectedAnnotation = annotation.id
-                break
-            }
-        }
-        sendEvent(eventType: MapBoxEventType.annotation_tapped)
+        guard let tapped = annotations.first as? PointAnnotation else { return }
+        // Ids repeat across groups; the group's icon image is named after it.
+        let group = pois.first { g in
+            g.annotation.contains { $0.id == tapped.id && $0.image?.name == tapped.image?.name }
+        } ?? pois.first { g in g.annotation.contains { $0.id == tapped.id } }
+        guard let group else { return }
+        _selectedAnnotation = tapped.id
+        let payload = ["group": group.name, "id": tapped.id]
+        guard let json = try? JSONSerialization.data(withJSONObject: payload),
+              let data = String(data: json, encoding: .utf8) else { return }
+        sendEvent(eventType: MapBoxEventType.annotation_tapped, data: data)
     }
 }
 
