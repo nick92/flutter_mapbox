@@ -7,4 +7,4 @@ export 'routeProgressEvent.dart';
 export 'routeStep.dart';
 export 'wayPoint.dart';
 export 'navmode.dart';
-export 'voiceUnits.dart';
+export 'voiceUnits.dart';export 'navigationPoiGroup.dart';

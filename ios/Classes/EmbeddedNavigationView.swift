@@ -532,7 +532,35 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
             _navigationViewController!.navigationMapView?.localizeLabels()
         }
         guard let flutterViewController = rootFlutterViewController() else { return }
-        flutterViewController.present(_navigationViewController!, animated: true, completion: nil)
+        let pois = arguments?["pois"] as? [NSDictionary] ?? []
+        flutterViewController.present(_navigationViewController!, animated: true) { [weak self] in
+            self?.drawNavigationPois(pois)
+        }
+    }
+
+    /// The app's points for this drive (startFullScreenNavigation's "pois",
+    /// e.g. low bridges near the route) on the turn-by-turn map — icons only.
+    /// Replaces any from an earlier drive (the controller is reused).
+    private func drawNavigationPois(_ groups: [NSDictionary]) {
+        guard let mapView = _navigationViewController?.navigationMapView?.mapView else { return }
+        var annotations: [PointAnnotation] = []
+        for group in groups {
+            guard let name = group["group"] as? String,
+                  let icon = group["icon"] as? String,
+                  let data = Data(base64Encoded: icon),
+                  let image = UIImage(data: data) else { continue }
+            let size = group["iconSize"] as? Double ?? 1.0
+            for case let point as NSDictionary in group["poi"] as? [Any] ?? [] {
+                guard let lat = point["Latitude"] as? Double,
+                      let lng = point["Longitude"] as? Double else { continue }
+                var annotation = PointAnnotation(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lng))
+                annotation.image = .init(image: image, name: "nav_poi_\(name)")
+                annotation.iconSize = size
+                annotations.append(annotation)
+            }
+        }
+        let manager = mapView.annotations.makePointAnnotationManager(id: "flutter_mapbox_navigation_pois")
+        manager.annotations = annotations
     }
 
     private func rootFlutterViewController() -> FlutterViewController? {
