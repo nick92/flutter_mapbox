@@ -200,10 +200,18 @@ class MapBoxNavigationViewController {
     return _methodChannel.invokeMethod('startNavigation', args);
   }
 
-  /// Starts the Navigation in full screen mode
-  Future<bool?> startFullScreenNavigation({MapBoxOptions? options}) async {
+  /// Starts the Navigation in full screen mode. [pois] are drawn on the
+  /// turn-by-turn map (it's a different map from this view's, so setPOI's
+  /// annotations don't carry over).
+  Future<bool?> startFullScreenNavigation(
+      {MapBoxOptions? options,
+      List<NavigationPoiGroup> pois = const []}) async {
     Map<String, dynamic>? args;
     if (options != null) args = options.toMap();
+    if (pois.isNotEmpty) {
+      args ??= <String, dynamic>{};
+      args['pois'] = [for (final g in pois) g.toMap()];
+    }
     //_routeEventSubscription = _streamRouteEvent.listen(_onProgressData);
     return _methodChannel.invokeMethod('startFullScreenNavigation', args);
   }
