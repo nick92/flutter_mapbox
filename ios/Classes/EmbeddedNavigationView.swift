@@ -532,7 +532,35 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
             _navigationViewController!.navigationMapView?.localizeLabels()
         }
         guard let flutterViewController = rootFlutterViewController() else { return }
-        flutterViewController.present(_navigationViewController!, animated: true, completion: nil)
+        let pois = arguments?["pois"] as? [NSDictionary] ?? []
+        flutterViewController.present(_navigationViewController!, animated: true) { [weak self] in
+            self?.drawNavigationPois(pois)
+        }
+    }
+
+    /// The app's points for this drive (startFullScreenNavigation's "pois",
+    /// e.g. low bridges near the route) on the turn-by-turn map — icons only.
+    /// Replaces any from an earlier drive (the controller is reused).
+    private func drawNavigationPois(_ groups: [NSDictionary]) {
+        guard let mapView = _navigationViewController?.navigationMapView?.mapView else { return }
+        var annotations: [PointAnnotation] = []
+        for group in groups {
+            guard let name = group["group"] as? String,
+                  let icon = group["icon"] as? String,
+                  let data = Data(base64Encoded: icon),
+                  let image = UIImage(data: data) else { continue }
+            let size = group["iconSize"] as? Double ?? 1.0
+            for case let point as NSDictionary in group["poi"] as? [Any] ?? [] {
+                guard let lat = point["Latitude"] as? Double,
+                      let lng = point["Longitude"] as? Double else { continue }
+                var annotation = PointAnnotation(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lng))
+                annotation.image = .init(image: image, name: "nav_poi_\(name)")
+                annotation.iconSize = size
+                annotations.append(annotation)
+            }
+        }
+        let manager = mapView.annotations.makePointAnnotationManager(id: "flutter_mapbox_navigation_pois")
+        manager.annotations = annotations
     }
 
     private func rootFlutterViewController() -> FlutterViewController? {
@@ -576,14 +604,19 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
 }
 
 extension FlutterMapboxNavigationView: AnnotationInteractionDelegate {
+    // Sends {"group", "id"} of the tapped POI with annotation_tapped.
     public func annotationManager(_ manager: AnnotationManager, didDetectTappedAnnotations annotations: [Annotation]) {
-        for group in pois {
-            for annotation in group.annotation where annotation.id == annotations[0].id {
-                _selectedAnnotation = annotation.id
-                break
-            }
-        }
-        sendEvent(eventType: MapBoxEventType.annotation_tapped)
+        guard let tapped = annotations.first as? PointAnnotation else { return }
+        // Ids repeat across groups; the group's icon image is named after it.
+        let group = pois.first { g in
+            g.annotation.contains { $0.id == tapped.id && $0.image?.name == tapped.image?.name }
+        } ?? pois.first { g in g.annotation.contains { $0.id == tapped.id } }
+        guard let group else { return }
+        _selectedAnnotation = tapped.id
+        let payload = ["group": group.name, "id": tapped.id]
+        guard let json = try? JSONSerialization.data(withJSONObject: payload),
+              let data = String(data: json, encoding: .utf8) else { return }
+        sendEvent(eventType: MapBoxEventType.annotation_tapped, data: data)
     }
 }
 

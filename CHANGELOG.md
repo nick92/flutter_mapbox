@@ -1,5 +1,17 @@
 ## Unreleased
 
+* **Points on the turn-by-turn map.** `startFullScreenNavigation(pois: [...])`
+  takes `NavigationPoiGroup`s (group name, base64 icon, icon size, waypoints)
+  and draws them on the full-screen navigation map, which `setPOI`'s
+  annotations never reached, on both platforms. Icons only, no labels. Each
+  start replaces the last drive's points.
+* **`annotation_tapped` says which POI.** Its data is now `{"group": …, "id": …}`
+  (the `setPOI` group name and the tapped point's `WayPoint.id`), JSON-encoded
+  like other events' data, on both platforms, so the app can open details
+  for it. `selectedAnnotation` still returns the id.
+* **Android: POI ids are unique per group, not across groups.** A point whose
+  id matched one in another group (a truck stop and a restriction both "12")
+  was silently not added.
 * **`setPOI(alwaysVisible: true)`** keeps a group on the map at every zoom, on
   both platforms: past the zoom 8 cut-off that clears other POIs, and with its
   icons never hidden by a collision (a label may still drop out). These points
