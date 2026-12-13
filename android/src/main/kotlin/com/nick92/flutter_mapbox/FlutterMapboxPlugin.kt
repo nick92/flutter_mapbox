@@ -76,6 +76,8 @@ class FlutterMapboxPlugin: FlutterPlugin, MethodCallHandler, EventChannel.Stream
     var PERMISSION_REQUEST_CODE: Int = 367
 
     var currentRoute: NavigationRoute? = null
+    /** Drawn on the next full-screen navigation map (startFullScreenNavigation's "pois"). */
+    var navigationPois: List<com.nick92.flutter_mapbox.models.NavigationPoiGroup> = emptyList()
     val wayPoints: MutableList<Point> = mutableListOf()
 
     var showAlternateRoutes: Boolean = true

@@ -298,6 +298,9 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
                 startNavigation(methodCall, result)
             }
             "startFullScreenNavigation" -> {
+                val args = methodCall.arguments as? Map<*, *>
+                FlutterMapboxPlugin.navigationPois =
+                    com.nick92.flutter_mapbox.models.NavigationPoiGroup.listFrom(args?.get("pois"))
                 beginFullScreenNavigation()
                 result.success(true)
             }

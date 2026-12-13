@@ -35,6 +35,9 @@ import com.mapbox.maps.plugin.compass.compass
 import com.mapbox.maps.plugin.scalebar.scalebar
 import com.mapbox.maps.plugin.locationcomponent.location
 import com.mapbox.maps.plugin.animation.camera
+import com.mapbox.maps.plugin.annotation.annotations
+import com.mapbox.maps.plugin.annotation.generated.PointAnnotationOptions
+import com.mapbox.maps.plugin.annotation.generated.createPointAnnotationManager
 import com.mapbox.navigation.base.extensions.applyDefaultNavigationOptions
 import com.mapbox.navigation.base.extensions.applyLanguageAndVoiceUnitOptions
 import com.mapbox.navigation.base.TimeFormat
@@ -273,6 +276,7 @@ class FullscreenNavActivity : AppCompatActivity() {
                 puckBearingEnabled = true
                 enabled = true
             }
+            drawNavigationPois()
             // Routes set before the style finished loading weren't drawn (no
             // style yet) — draw them now, under the labels.
             val routes = mapboxNavigation.getNavigationRoutes()
@@ -281,6 +285,21 @@ class FullscreenNavActivity : AppCompatActivity() {
                     routeLineView.renderRouteDrawData(style, value)
                 }
             }
+        }
+    }
+
+    /** The app's points for this drive (e.g. low bridges near the route), icons only. */
+    private fun drawNavigationPois() {
+        val groups = FlutterMapboxPlugin.navigationPois
+        if (groups.isEmpty()) return
+        val manager = binding.mapView.annotations.createPointAnnotationManager()
+        for (g in groups) {
+            manager.create(g.points.map { point ->
+                PointAnnotationOptions()
+                    .withPoint(point)
+                    .withIconImage(g.icon)
+                    .withIconSize(g.iconSize)
+            })
         }
     }
 
