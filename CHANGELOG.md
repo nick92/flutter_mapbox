@@ -5,8 +5,6 @@
   Still builds with `android.builtInKotlin=false` (Flutter applies KGP).
   Needed by Flutter 3.50+, which warns (and will fail) on plugins applying KGP.
 
-## Unreleased
-
 * **Points on the turn-by-turn map.** `startFullScreenNavigation(pois: [...])`
   takes `NavigationPoiGroup`s (group name, base64 icon, icon size, waypoints)
   and draws them on the full-screen navigation map, which `setPOI`'s
