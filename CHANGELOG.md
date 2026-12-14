@@ -1,5 +1,12 @@
 ## Unreleased
 
+* Android: Built-in Kotlin (AGP 9). The plugin no longer applies the Kotlin
+  Gradle Plugin or pins AGP / Kotlin on the classpath; the app supplies them.
+  Still builds with `android.builtInKotlin=false` (Flutter applies KGP).
+  Needed by Flutter 3.50+, which warns (and will fail) on plugins applying KGP.
+
+## Unreleased
+
 * **Points on the turn-by-turn map.** `startFullScreenNavigation(pois: [...])`
   takes `NavigationPoiGroup`s (group name, base64 icon, icon size, waypoints)
   and draws them on the full-screen navigation map, which `setPOI`'s
