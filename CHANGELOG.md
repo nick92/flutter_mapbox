@@ -1,4 +1,12 @@
-## Unreleased
+## 2.0.0
+
+Points on the turn-by-turn map, tap details for POIs, route data on reroutes,
+and Android built-in Kotlin for Flutter 3.50.
+
+**Breaking:** `annotation_tapped`'s data is now `{"group", "id"}` JSON (was
+the bare id); `reroute_along` now carries the route and fires only on a real
+reroute; Android apps must apply AGP (and Kotlin, or AGP 9's built-in Kotlin)
+themselves — the plugin no longer puts them on the classpath.
 
 * Android: Built-in Kotlin (AGP 9). The plugin no longer applies the Kotlin
   Gradle Plugin or pins AGP / Kotlin on the classpath; the app supplies them.
