@@ -1,9 +1,10 @@
 group 'com.nick92.flutter_mapbox'
 version '1.0-SNAPSHOT'
 
+// The app supplies the Android Gradle Plugin, and Kotlin: AGP 9's built-in
+// Kotlin, or (with android.builtInKotlin=false) the Kotlin plugin Flutter
+// applies after this script. So no classpath here and no 'kotlin-android'.
 buildscript {
-    ext.kotlin_version = '2.1.0'
-    ext.android_gradle_version = '8.13.2'
     repositories {
         google()
         mavenCentral()
@@ -20,11 +21,6 @@ buildscript {
                 }
             }
         }
-    }
-
-    dependencies {
-        classpath "com.android.tools.build:gradle:$android_gradle_version"
-        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
     }
 }
 
@@ -49,7 +45,6 @@ rootProject.allprojects {
 }
 
 apply plugin: 'com.android.library'
-apply plugin: 'kotlin-android'
 android {
     compileSdk 36
     namespace "com.nick92.flutter_mapbox"
@@ -63,8 +58,8 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = '17'
+    sourceSets {
+        main.java.srcDirs += "src/main/kotlin"
     }
 
     dependencies {
@@ -87,4 +82,20 @@ android {
     }
 }
 
-
+// Built-in Kotlin registers this extension before the script gets here.
+// When it is off, Flutter applies the Kotlin plugin after this script.
+if (extensions.findByName("kotlin") != null) {
+    kotlin {
+        compilerOptions {
+            jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+        }
+    }
+} else {
+    plugins.withId("org.jetbrains.kotlin.android") {
+        kotlin {
+            compilerOptions {
+                jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+            }
+        }
+    }
+}
