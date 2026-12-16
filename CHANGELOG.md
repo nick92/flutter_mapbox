@@ -1,3 +1,9 @@
+## Unreleased
+
+- iOS: `route_built` is sent once per route, with the routes' lines. It used
+  to be followed by a second, empty `route_built`, which made an app that
+  checks the route line (TruckNav's restriction check) see no line.
+
 ## 2.0.0
 
 Points on the turn-by-turn map, tap details for POIs, route data on reroutes,
