@@ -42,7 +42,7 @@ Powered by **Mapbox Navigation SDK v3** on both platforms — `navigationcore` 3
 
 ```yaml
 dependencies:
-  flutter_mapbox: ^1.0.0
+  flutter_mapbox: ^2.0.0
 ```
 
 #### Requirements
