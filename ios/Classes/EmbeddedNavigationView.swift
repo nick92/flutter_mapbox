@@ -462,11 +462,13 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
                     .calculateRoutes(options: routeOptions)
                     .value
                 await MainActor.run {
+                    // didSet → showCurrentRoute() sends route_built with the
+                    // routes' lines; a second, empty route_built here used to
+                    // supersede it, so the app never checked the route.
                     self.navigationRoutes = routes
                     self.navigationMapView?.showcaseRoutes(routes, animated: true)
                     self._distanceRemaining = routes.mainRoute.route.distance
                     self._durationRemaining = routes.mainRoute.route.expectedTravelTime
-                    self.sendEvent(eventType: MapBoxEventType.route_built)
                     flutterResult(true)
                 }
             } catch {
@@ -678,8 +680,7 @@ extension FlutterMapboxNavigationView: UIGestureRecognizerDelegate {
                     .calculateRoutes(options: routeOptions)
                     .value
                 await MainActor.run {
-                    self.navigationRoutes = routes
-                    self.sendEvent(eventType: MapBoxEventType.route_built)
+                    self.navigationRoutes = routes  // didSet sends route_built
                     self.navigationMapView?.showcaseRoutes(routes, animated: true)
                 }
             } catch {
