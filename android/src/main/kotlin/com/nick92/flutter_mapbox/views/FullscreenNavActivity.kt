@@ -47,11 +47,13 @@ import com.mapbox.navigation.base.route.NavigationRouterCallback
 import com.mapbox.navigation.base.route.RouterFailure
 import com.mapbox.navigation.base.trip.model.RouteLegProgress
 import com.mapbox.navigation.base.trip.model.RouteProgress
+import com.mapbox.navigation.base.formatter.DistanceFormatterOptions
 import com.mapbox.navigation.core.MapboxNavigation
 import com.mapbox.navigation.core.arrival.ArrivalObserver
 import com.mapbox.navigation.core.directions.session.RoutesObserver
 import com.mapbox.navigation.core.formatter.MapboxDistanceFormatter
 import com.mapbox.navigation.core.lifecycle.MapboxNavigationApp
+import com.mapbox.navigation.core.lifecycle.MapboxNavigationObserver
 import com.mapbox.navigation.core.replay.MapboxReplayer
 import com.mapbox.navigation.core.replay.route.ReplayProgressObserver
 import com.mapbox.navigation.core.trip.session.LocationMatcherResult
@@ -117,7 +119,45 @@ class FullscreenNavActivity : AppCompatActivity() {
     private var points: MutableList<Point> = mutableListOf()
     private lateinit var binding: NavigationActivityBinding
 
-    private lateinit var mapboxNavigation: MapboxNavigation
+    // MapboxNavigationApp destroys its MapboxNavigation whenever the app is
+    // stopped (backgrounded, screen off) and makes a new one when it starts
+    // again, so a kept instance goes dead: always ask for the live one.
+    private val mapboxNavigation: MapboxNavigation?
+        get() = MapboxNavigationApp.current()?.takeIf { !it.isDestroyed }
+
+    // Runs for the live MapboxNavigation when this screen starts, and again
+    // for each new one after the app comes back: a new instance has no
+    // observers and no route, so both are set again here.
+    private val navigationObserver = object : MapboxNavigationObserver {
+        override fun onAttached(mapboxNavigation: MapboxNavigation) {
+            mapboxNavigation.registerRoutesObserver(routesObserver)
+            mapboxNavigation.registerRouteProgressObserver(routeProgressObserver)
+            mapboxNavigation.registerLocationObserver(locationObserver)
+            mapboxNavigation.registerVoiceInstructionsObserver(voiceInstructionsObserver)
+            mapboxNavigation.registerRouteProgressObserver(replayProgressObserver)
+            mapboxNavigation.registerArrivalObserver(arrivalObserver)
+            mapboxNavigation.startTripSession()
+
+            if (FlutterMapboxPlugin.currentRoute != null) {
+                setRouteAndStartNavigation(FlutterMapboxPlugin.currentRoute!!)
+            } else if (points.size >= 2) {
+                findRoute(points[0], points[1])
+            }
+        }
+
+        override fun onDetached(mapboxNavigation: MapboxNavigation) {
+            unregisterObservers(mapboxNavigation)
+        }
+    }
+
+    private fun unregisterObservers(mapboxNavigation: MapboxNavigation) {
+        mapboxNavigation.unregisterRoutesObserver(routesObserver)
+        mapboxNavigation.unregisterRouteProgressObserver(routeProgressObserver)
+        mapboxNavigation.unregisterLocationObserver(locationObserver)
+        mapboxNavigation.unregisterVoiceInstructionsObserver(voiceInstructionsObserver)
+        mapboxNavigation.unregisterRouteProgressObserver(replayProgressObserver)
+        mapboxNavigation.unregisterArrivalObserver(arrivalObserver)
+    }
     private lateinit var navigationCamera: NavigationCamera
     private lateinit var viewportDataSource: MapboxNavigationViewportDataSource
     private lateinit var routeLineApi: MapboxRouteLineApi
@@ -223,7 +263,6 @@ class FullscreenNavActivity : AppCompatActivity() {
         if (!MapboxNavigationApp.isSetup()) {
             MapboxNavigationApp.setup(NavigationOptions.Builder(this).build())
         }
-        mapboxNavigation = MapboxNavigationApp.current()!!
 
         val mapboxMap = binding.mapView.mapboxMap
 
@@ -242,7 +281,8 @@ class FullscreenNavActivity : AppCompatActivity() {
         routeLineView = MapboxRouteLineView(MapboxRouteLineViewOptions.Builder(this).build())
         routeArrowView = MapboxRouteArrowView(RouteArrowOptions.Builder(this).build())
 
-        val distanceFormatterOptions = mapboxNavigation.navigationOptions.distanceFormatterOptions
+        val distanceFormatterOptions = mapboxNavigation?.navigationOptions?.distanceFormatterOptions
+            ?: DistanceFormatterOptions.Builder(this).build()
         maneuverApi = MapboxManeuverApi(MapboxDistanceFormatter(distanceFormatterOptions))
         tripProgressApi = MapboxTripProgressApi(
             TripProgressUpdateFormatter.Builder(this)
@@ -279,7 +319,7 @@ class FullscreenNavActivity : AppCompatActivity() {
             drawNavigationPois()
             // Routes set before the style finished loading weren't drawn (no
             // style yet) — draw them now, under the labels.
-            val routes = mapboxNavigation.getNavigationRoutes()
+            val routes = mapboxNavigation?.getNavigationRoutes().orEmpty()
             if (routes.isNotEmpty()) {
                 routeLineApi.setNavigationRoutes(routes) { value ->
                     routeLineView.renderRouteDrawData(style, value)
@@ -333,37 +373,22 @@ class FullscreenNavActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        mapboxNavigation.registerRoutesObserver(routesObserver)
-        mapboxNavigation.registerRouteProgressObserver(routeProgressObserver)
-        mapboxNavigation.registerLocationObserver(locationObserver)
-        mapboxNavigation.registerVoiceInstructionsObserver(voiceInstructionsObserver)
-        mapboxNavigation.registerRouteProgressObserver(replayProgressObserver)
-        mapboxNavigation.registerArrivalObserver(arrivalObserver)
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 1)
             }
         }
-        mapboxNavigation.startTripSession()
-
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-        if (FlutterMapboxPlugin.currentRoute != null) {
-            setRouteAndStartNavigation(FlutterMapboxPlugin.currentRoute!!)
-        } else if (points.size >= 2) {
-            findRoute(points[0], points[1])
-        }
+        // Observers, trip session and route: see navigationObserver.
+        MapboxNavigationApp.registerObserver(navigationObserver)
     }
 
     override fun onStop() {
         super.onStop()
-        mapboxNavigation.unregisterRoutesObserver(routesObserver)
-        mapboxNavigation.unregisterRouteProgressObserver(routeProgressObserver)
-        mapboxNavigation.unregisterLocationObserver(locationObserver)
-        mapboxNavigation.unregisterVoiceInstructionsObserver(voiceInstructionsObserver)
-        mapboxNavigation.unregisterRouteProgressObserver(replayProgressObserver)
-        mapboxNavigation.unregisterArrivalObserver(arrivalObserver)
+        try {
+            MapboxNavigationApp.unregisterObserver(navigationObserver)
+            mapboxNavigation?.let { unregisterObservers(it) }
+        } catch (_: Exception) {}
         // No stopTripSession(): the session is shared with the embedded map,
         // whose location puck would freeze. The app stops it via
         // finishNavigation / clearRoute.
@@ -428,7 +453,8 @@ class FullscreenNavActivity : AppCompatActivity() {
     }
 
     private fun findRoute(origin: Point, destination: Point) {
-        mapboxNavigation.requestRoutes(
+        val navigation = mapboxNavigation ?: return sendEvent(MapBoxEvents.ROUTE_BUILD_FAILED)
+        navigation.requestRoutes(
             RouteOptions.builder()
                 .applyDefaultNavigationOptions()
                 .applyLanguageAndVoiceUnitOptions(this)
@@ -440,7 +466,7 @@ class FullscreenNavActivity : AppCompatActivity() {
                 .voiceInstructions(FlutterMapboxPlugin.voiceInstructionsEnabled)
                 .steps(true)
                 .bearingsList(listOf(Bearing.builder().angle(1.0).degrees(45.0).build(), null))
-                .layersList(listOf(mapboxNavigation.getZLevel() ?: 0, null))
+                .layersList(listOf(navigation.getZLevel() ?: 0, null))
                 .build(),
             object : NavigationRouterCallback {
                 override fun onRoutesReady(routes: List<NavigationRoute>, routerOrigin: String) {
@@ -457,13 +483,13 @@ class FullscreenNavActivity : AppCompatActivity() {
     }
 
     private fun setRoutesAndStartNavigation(routes: List<NavigationRoute>) {
-        mapboxNavigation.setNavigationRoutes(routes)
+        mapboxNavigation?.setNavigationRoutes(routes)
         navigationCamera.requestNavigationCameraToFollowing()
         sendEvent(MapBoxEvents.NAVIGATION_RUNNING)
     }
 
     private fun setRouteAndStartNavigation(route: NavigationRoute) {
-        mapboxNavigation.setNavigationRoutes(listOf(route))
+        mapboxNavigation?.setNavigationRoutes(listOf(route))
         navigationCamera.requestNavigationCameraToFollowing()
         sendEvent(MapBoxEvents.NAVIGATION_RUNNING)
     }

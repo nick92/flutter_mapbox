@@ -59,8 +59,7 @@ class FlutterMapboxView(
 
     override fun dispose() {
         lifecycle.removeObserver(this)
-        unregisterObservers()
-        onDestroy()
+        onDestroy() // unregisters from the live MapboxNavigation, if any
     }
 
     override fun onStart(owner: LifecycleOwner) {

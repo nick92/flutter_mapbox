@@ -45,11 +45,12 @@ import com.mapbox.navigation.base.route.NavigationRouterCallback
 import com.mapbox.navigation.base.route.RouterFailure
 import com.mapbox.navigation.base.TimeFormat
 import com.mapbox.navigation.base.trip.model.RouteProgress
+import com.mapbox.navigation.base.formatter.DistanceFormatterOptions
 import com.mapbox.navigation.core.MapboxNavigation
-import com.mapbox.navigation.core.MapboxNavigationProvider
 import com.mapbox.navigation.core.directions.session.RoutesObserver
 import com.mapbox.navigation.core.formatter.MapboxDistanceFormatter
 import com.mapbox.navigation.core.lifecycle.MapboxNavigationApp
+import com.mapbox.navigation.core.lifecycle.MapboxNavigationObserver
 import com.mapbox.navigation.core.replay.MapboxReplayer
 import com.mapbox.navigation.core.replay.route.ReplayProgressObserver
 import com.mapbox.navigation.core.trip.session.LocationMatcherResult
@@ -101,6 +102,9 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.*
 
 
+// Embedded maps alive now (the map tab, a pushed route planner…).
+private var liveMapViews = 0
+
 open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivityBinding, accessToken: String):  MethodChannel.MethodCallHandler, EventChannel.StreamHandler,
     Application.ActivityLifecycleCallbacks {
 
@@ -126,8 +130,7 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
             MapboxNavigationApp.setup(NavigationOptions.Builder(context).build())
         }
         MapboxNavigationApp.attach(this.activity as LifecycleOwner)
-
-        mapboxNavigation = MapboxNavigationApp.current()!!
+        liveMapViews++
 
         // initialize Navigation Camera
         viewportDataSource = MapboxNavigationViewportDataSource(mapboxMap)
@@ -160,7 +163,8 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
             viewportDataSource.followingPadding = followingPadding
         }
 
-        val distanceFormatterOptions = mapboxNavigation.navigationOptions.distanceFormatterOptions
+        val distanceFormatterOptions = mapboxNavigation?.navigationOptions?.distanceFormatterOptions
+            ?: DistanceFormatterOptions.Builder(context).build()
 
         maneuverApi = MapboxManeuverApi(
             MapboxDistanceFormatter(distanceFormatterOptions)
@@ -203,8 +207,10 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
                 enabled = true
             }
 
-            registerObservers()
-            checkPermissionAndStartTrip(false)
+            askLocationPermission()
+            // Hooks this map up to the live MapboxNavigation now, and again
+            // to each new one after the app comes back from the background.
+            MapboxNavigationApp.registerObserver(navigationObserver)
 
             if (longPressDestinationEnabled) {
                 binding.mapView.gestures.addOnMapLongClickListener { point ->
@@ -388,9 +394,15 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
             return
         }
 
+        val navigation = mapboxNavigation
+        if (navigation == null) {
+            PluginUtilities.sendEvent(MapBoxEvents.ROUTE_BUILD_FAILED, "Navigation isn't ready — the app is in the background")
+            return
+        }
+
         PluginUtilities.sendEvent(MapBoxEvents.ROUTE_BUILDING)
 
-        mapboxNavigation.requestRoutes(
+        navigation.requestRoutes(
             RouteOptions.builder()
                 .applyDefaultNavigationOptions()
                 .applyLanguageAndVoiceUnitOptions(context)
@@ -423,7 +435,7 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
                     distanceRemaining = FlutterMapboxPlugin.currentRoute!!.directionsRoute.distance()
 
                     PluginUtilities.sendEvent(MapBoxEvents.ROUTE_BUILT, RouteEvents.routesJson(routes))
-                    mapboxNavigation.setNavigationRoutes(routes)
+                    mapboxNavigation?.setNavigationRoutes(routes)
                     navigationCamera.requestNavigationCameraToOverview()
                     isBuildingRoute = false
                     if (isNavigationInProgress) {
@@ -588,13 +600,13 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
         durationRemaining = FlutterMapboxPlugin.currentRoute!!.directionsRoute.duration()
         distanceRemaining = FlutterMapboxPlugin.currentRoute!!.directionsRoute.distance()
 
-        mapboxNavigation.setNavigationRoutes(reOrderedRoutes)
+        mapboxNavigation?.setNavigationRoutes(reOrderedRoutes)
         PluginUtilities.sendEvent(MapBoxEvents.ROUTE_BUILT, RouteEvents.routesJson(reOrderedRoutes))
         result.success(true)
     }
 
     private fun clearRoute(methodCall: MethodCall, result: MethodChannel.Result) {
-        mapboxNavigation.setNavigationRoutes(listOf())
+        mapboxNavigation?.setNavigationRoutes(listOf())
         mapboxReplayer.stop()
         FlutterMapboxPlugin.currentRoute = null
         // Clear the drawing directly too, rather than relying on the routes
@@ -611,7 +623,7 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
     }
 
     private fun clearRouteAndStopNavigation() {
-        mapboxNavigation.setNavigationRoutes(listOf())
+        mapboxNavigation?.setNavigationRoutes(listOf())
         mapboxReplayer.stop()
         PluginUtilities.sendEvent(MapBoxEvents.NAVIGATION_CANCELLED)
     }
@@ -641,6 +653,11 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
     }
 
     private fun checkPermissionAndStartTrip(withForegroundService: Boolean) {
+        askLocationPermission()
+        mapboxNavigation?.startTripSession(withForegroundService)
+    }
+
+    private fun askLocationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val hasPermission =
                 activity.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -651,7 +668,6 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
                 )
             }
         }
-        mapboxNavigation.startTripSession(withForegroundService)
     }
 
     private fun startNavigation() {
@@ -677,7 +693,7 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
         // Closes full-screen navigation if it's open (e.g. the app finishing
         // navigation after arrival); a no-op otherwise.
         FullscreenNavigationLauncher.stopNavigation(activity)
-        mapboxNavigation.setNavigationRoutes(listOf())
+        mapboxNavigation?.setNavigationRoutes(listOf())
 
         zoom = zoom
         bearing = 0.0
@@ -691,7 +707,7 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
         if (simulateRoute)
             mapboxReplayer.stop()
 
-        mapboxNavigation.stopTripSession()
+        mapboxNavigation?.stopTripSession()
     }
 
     private fun updateCamera(methodCall: MethodCall, result: MethodChannel.Result) {
@@ -781,7 +797,7 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
         if (avoids != null && avoids.isNotEmpty()) excludeList = avoids
     }
 
-    open fun registerObservers() {
+    open fun registerObservers(mapboxNavigation: MapboxNavigation) {
         mapboxNavigation.registerRoutesObserver(routesObserver)
         mapboxNavigation.registerRouteProgressObserver(routeProgressObserver)
         mapboxNavigation.registerLocationObserver(locationObserver)
@@ -791,7 +807,7 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
         mapboxNavigation.setContinuousAlternativesEnabled(true)
     }
 
-    open fun unregisterObservers() {
+    open fun unregisterObservers(mapboxNavigation: MapboxNavigation) {
         mapboxNavigation.unregisterRoutesObserver(routesObserver)
         mapboxNavigation.unregisterRouteProgressObserver(routeProgressObserver)
         mapboxNavigation.unregisterLocationObserver(locationObserver)
@@ -802,7 +818,11 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
     fun onDestroy() {
         // The MapboxNavigation instance is shared and outlives this view —
         // stop it calling into a disposed map.
-        try { unregisterObservers() } catch (_: Exception) {}
+        try {
+            MapboxNavigationApp.unregisterObserver(navigationObserver)
+            mapboxNavigation?.let { unregisterObservers(it) }
+            routesToRestore = emptyList()
+        } catch (_: Exception) {}
         // The Dart side doesn't cancel its event subscription when the view
         // is disposed, so onCancel may never come — drop this view's sink here
         // or every later event would go to a dead view.
@@ -810,7 +830,19 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
         ownEventSink = null
         mapIdleCancelable?.cancel()
         cameraChangeCancelable?.cancel()
-        MapboxNavigationProvider.destroy()
+        // The last map gone: clear the routes, or the next map opened (even
+        // after signing out) would show the old one — destroying the
+        // instance used to do that, and crash.
+        liveMapViews--
+        if (liveMapViews <= 0) {
+            liveMapViews = 0
+            try { mapboxNavigation?.setNavigationRoutes(emptyList()) } catch (_: Exception) {}
+        }
+        // Never destroy MapboxNavigation here: MapboxNavigationApp owns it
+        // (destroys it when the app stops, makes a new one when it starts).
+        // Destroying it left every other map — and the next one opened —
+        // holding a dead instance: "This instance of MapboxNavigation is
+        // destroyed" on the next map load.
         mapboxReplayer.finish()
         maneuverApi.cancel()
         routeLineApi.cancel()
@@ -895,7 +927,33 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
     private var mapIdleCancelable: Cancelable? = null
     private var cameraChangeCancelable: Cancelable? = null
 
-    private lateinit var mapboxNavigation: MapboxNavigation
+    // MapboxNavigationApp destroys its MapboxNavigation whenever the app is
+    // stopped (backgrounded) and makes a new one when it starts again, so a
+    // kept instance goes dead: always ask for the live one. Null while the
+    // app is in the background.
+    private val mapboxNavigation: MapboxNavigation?
+        get() = MapboxNavigationApp.current()?.takeIf { !it.isDestroyed }
+
+    // The routes on the map when the app went to the background: the new
+    // MapboxNavigation made on return has none, which would wipe the planned
+    // route off the map.
+    private var routesToRestore: List<NavigationRoute> = emptyList()
+
+    private val navigationObserver = object : MapboxNavigationObserver {
+        override fun onAttached(mapboxNavigation: MapboxNavigation) {
+            if (routesToRestore.isNotEmpty() && mapboxNavigation.getNavigationRoutes().isEmpty()) {
+                mapboxNavigation.setNavigationRoutes(routesToRestore)
+            }
+            routesToRestore = emptyList()
+            registerObservers(mapboxNavigation)
+            mapboxNavigation.startTripSession(false)
+        }
+
+        override fun onDetached(mapboxNavigation: MapboxNavigation) {
+            routesToRestore = mapboxNavigation.getNavigationRoutes()
+            unregisterObservers(mapboxNavigation)
+        }
+    }
     private lateinit var navigationCamera: NavigationCamera
     private lateinit var viewportDataSource: MapboxNavigationViewportDataSource
 
@@ -1083,7 +1141,7 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
                 FlutterMapboxPlugin.currentRoute = routeFound
                 durationRemaining = FlutterMapboxPlugin.currentRoute!!.directionsRoute.duration()
                 distanceRemaining = FlutterMapboxPlugin.currentRoute!!.directionsRoute.distance()
-                mapboxNavigation.setNavigationRoutes(reOrderedRoutes)
+                mapboxNavigation?.setNavigationRoutes(reOrderedRoutes)
                 PluginUtilities.sendEvent(MapBoxEvents.ROUTE_BUILT, RouteEvents.routesJson(reOrderedRoutes))
             }
         }
