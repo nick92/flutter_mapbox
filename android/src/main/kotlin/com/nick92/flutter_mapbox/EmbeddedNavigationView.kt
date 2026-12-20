@@ -102,6 +102,9 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.*
 
 
+// Embedded maps alive now (the map tab, a pushed route planner…).
+private var liveMapViews = 0
+
 open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivityBinding, accessToken: String):  MethodChannel.MethodCallHandler, EventChannel.StreamHandler,
     Application.ActivityLifecycleCallbacks {
 
@@ -127,6 +130,7 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
             MapboxNavigationApp.setup(NavigationOptions.Builder(context).build())
         }
         MapboxNavigationApp.attach(this.activity as LifecycleOwner)
+        liveMapViews++
 
         // initialize Navigation Camera
         viewportDataSource = MapboxNavigationViewportDataSource(mapboxMap)
@@ -826,6 +830,14 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
         ownEventSink = null
         mapIdleCancelable?.cancel()
         cameraChangeCancelable?.cancel()
+        // The last map gone: clear the routes, or the next map opened (even
+        // after signing out) would show the old one — destroying the
+        // instance used to do that, and crash.
+        liveMapViews--
+        if (liveMapViews <= 0) {
+            liveMapViews = 0
+            try { mapboxNavigation?.setNavigationRoutes(emptyList()) } catch (_: Exception) {}
+        }
         // Never destroy MapboxNavigation here: MapboxNavigationApp owns it
         // (destroys it when the app stops, makes a new one when it starts).
         // Destroying it left every other map — and the next one opened —
