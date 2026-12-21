@@ -24,6 +24,7 @@ import com.mapbox.bindgen.Expected
 import com.mapbox.common.Cancelable
 import com.mapbox.common.location.Location
 import com.mapbox.geojson.LineString
+import com.mapbox.bindgen.Value
 import com.mapbox.geojson.Point
 import com.mapbox.maps.*
 import com.mapbox.maps.plugin.PuckBearing
@@ -89,7 +90,6 @@ import com.mapbox.navigation.voice.model.SpeechVolume
 import com.nick92.flutter_mapbox.FlutterMapboxPlugin.Companion.PERMISSION_REQUEST_CODE
 import com.nick92.flutter_mapbox.databinding.MapActivityBinding
 import com.nick92.flutter_mapbox.models.MapBoxEvents
-import com.nick92.flutter_mapbox.models.MapBoxPointAnnotaions
 import com.nick92.flutter_mapbox.models.MapBoxRouteProgressEvent
 import com.nick92.flutter_mapbox.utilities.PluginUtilities
 import com.nick92.flutter_mapbox.utilities.RouteEvents
@@ -101,6 +101,9 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.util.*
 
+
+// POIs without their own minZoom keep the old zoom-8 cut-off.
+private const val DEFAULT_POI_MIN_ZOOM = 8.0
 
 // Embedded maps alive now (the map tab, a pushed route planner…).
 private var liveMapViews = 0
@@ -244,8 +247,6 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
         }
 
         val annotationApi = mapView.annotations
-        pointAnnotationManager = annotationApi.createPointAnnotationManager()
-        pointAnnotationManager.addClickListener(onPointAnnotationClickListener)
         alwaysVisibleManager = annotationApi.createPointAnnotationManager().apply {
             iconAllowOverlap = true
             iconIgnorePlacement = true
@@ -267,18 +268,10 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
             }
         }
 
+        // POIs show and hide by zoom in the renderer (see poiManager), so
+        // nothing here touches them — this ran on every camera frame and
+        // deleted / recreated every pin crossing zoom 8.
         cameraChangeCancelable = mapboxMap.subscribeCameraChanged {
-            if (::pointAnnotationManager.isInitialized) {
-                if (mapboxMap.cameraState.zoom < 8 && pointAnnotationManager.annotations.isNotEmpty()) {
-                    pointAnnotationManager.deleteAll()
-                } else if (mapboxMap.cameraState.zoom > 8 && pointAnnotationManager.annotations.isEmpty()) {
-                    val points = mutableListOf<PointAnnotationOptions>()
-                    for (point in listOfPoints) {
-                        points.add(point.pointAnnotationOptions!!)
-                    }
-                    pointAnnotationManager.create(points)
-                }
-            }
             mapMoved = true
         }
     }
@@ -473,6 +466,7 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
             val base64Image = arguments["icon"] as? String
             var iconSize = arguments["iconSize"] as? Double
             val alwaysVisible = arguments["alwaysVisible"] as? Boolean ?: false
+            val minZoom = (arguments["minZoom"] as? Number)?.toDouble() ?: DEFAULT_POI_MIN_ZOOM
             val poiPoints = arguments["poi"] as? HashMap<*, *>
             var poiImage: ByteArray? = null
 
@@ -485,7 +479,7 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
             }
 
             val image = BitmapFactory.decodeByteArray(poiImage, 0, poiImage!!.size)
-            addPOIAnnotations(groupName!!, image, iconSize, poiPoints!!, alwaysVisible)
+            addPOIAnnotations(groupName!!, image, iconSize, poiPoints!!, alwaysVisible, minZoom)
         }
         result.success(true)
     }
@@ -506,8 +500,12 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
         iconSize: Double,
         pois: HashMap<*, *>,
         alwaysVisible: Boolean,
+        minZoom: Double,
     ) {
+        val group = if (alwaysVisible) null
+            else poiGroups.getOrPut(groupName) { PoiGroup(poiManager(minZoom)) }
         val newPoints = mutableListOf<PointAnnotationOptions>()
+        val newIds = mutableListOf<String>()
 
         for (item in pois) {
             val poi = item.value as HashMap<*, *>
@@ -516,7 +514,9 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
             val latitude = poi["Latitude"] as Double
             val longitude = poi["Longitude"] as Double
 
-            if (!alwaysVisible && containsPoi(groupName, id)) continue
+            // Ids are only unique within a group (a truck stop and a
+            // restriction can both be "12"): skip one the group already has.
+            if (group != null && !group.ids.add(id)) continue
 
             val pointAnnotationOptions = PointAnnotationOptions()
                 .withPoint(Point.fromLngLat(longitude, latitude))
@@ -536,26 +536,41 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
             }
             pointAnnotationOptions.textHaloWidth = 1.0
 
-            if (alwaysVisible) {
-                newPoints.add(pointAnnotationOptions)
-                continue
-            }
-
-            val pointAnnotaion = MapBoxPointAnnotaions()
-            pointAnnotaion.id = id
-            pointAnnotaion.groupName = groupName
-            pointAnnotaion.pointAnnotationOptions = pointAnnotationOptions
-
-            listOfPoints.add(pointAnnotaion)
             newPoints.add(pointAnnotationOptions)
+            newIds.add(id)
         }
 
         if (newPoints.isEmpty()) return
-        if (alwaysVisible) {
+        if (group == null) {
             alwaysVisibleGroups.getOrPut(groupName) { mutableListOf() }
                 .addAll(alwaysVisibleManager.create(newPoints))
-        } else {
-            pointAnnotationManager.create(newPoints)
+            return
+        }
+        val created = group.manager.create(newPoints)
+        group.annotations.addAll(created)
+        created.forEachIndexed { i, annotation ->
+            poiTaps[annotation.id.toString()] = groupName to newIds[i]
+        }
+        // The layer appears with the first annotations — set its zoom now.
+        applyMinZoom(group.manager, minZoom)
+    }
+
+    // One annotation manager (one map layer) per minimum zoom. The renderer
+    // hides a layer below its minzoom, so pins appear and disappear as the
+    // map zooms at no cost — no per-frame code, no round trip to Dart.
+    private fun poiManager(minZoom: Double): PointAnnotationManager =
+        poiManagers.getOrPut(minZoom) {
+            mapView.annotations.createPointAnnotationManager().apply {
+                addClickListener(onPointAnnotationClickListener)
+            }
+        }
+
+    private fun applyMinZoom(manager: PointAnnotationManager, minZoom: Double) {
+        val style = mapboxMap.style ?: return
+        for (layerId in manager.associatedLayers) {
+            if (style.styleLayerExists(layerId)) {
+                style.setStyleLayerProperty(layerId, "minzoom", Value(minZoom))
+            }
         }
     }
 
@@ -564,25 +579,10 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
             alwaysVisibleManager.delete(it)
             return
         }
-        val pointAnnotaions = pointAnnotationManager.annotations
-        val listOfPois = listOfPoints.filter { it.groupName == groupName }
-
-        val points: MutableList<PointAnnotation> = mutableListOf()
-        for (point in listOfPois) {
-            val annotation = pointAnnotaions.filter {
-                it.textField == point.pointAnnotationOptions!!.textField
-            }
-            points.addAll(annotation)
-        }
-
-        pointAnnotationManager.delete(points)
-        listOfPoints.removeAll { it.groupName == groupName }
+        val group = poiGroups.remove(groupName) ?: return
+        group.manager.delete(group.annotations)
+        for (annotation in group.annotations) poiTaps.remove(annotation.id.toString())
     }
-
-    // Ids are only unique within a group (a truck stop and a restriction can
-    // both be "12"), so a duplicate is the same id in the same group.
-    private fun containsPoi(groupName: String, id: String): Boolean =
-        listOfPoints.any { it.groupName == groupName && it.id == id }
 
     private fun selectRoute(methodCall: MethodCall, result: MethodChannel.Result) {
         val arguments = methodCall.arguments as? Map<*, *>
@@ -991,12 +991,19 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
         )
     }
 
-    private var listOfPoints: MutableList<MapBoxPointAnnotaions> = mutableListOf()
+    private class PoiGroup(
+        val manager: PointAnnotationManager,
+        val annotations: MutableList<PointAnnotation> = mutableListOf(),
+        val ids: MutableSet<String> = mutableSetOf(),
+    )
+    private val poiManagers = mutableMapOf<Double, PointAnnotationManager>()
+    private val poiGroups = mutableMapOf<String, PoiGroup>()
+    // Annotation id → (group, POI id), for taps.
+    private val poiTaps = mutableMapOf<String, Pair<String, String>>()
     // Exempt from the zoom cut-off in subscribeCameraChanged, and from collisions.
     private lateinit var alwaysVisibleManager: PointAnnotationManager
     private val alwaysVisibleGroups = mutableMapOf<String, MutableList<PointAnnotation>>()
     private lateinit var selectedAnnotation: String
-    private lateinit var pointAnnotationManager: PointAnnotationManager
 
     private lateinit var maneuverApi: MapboxManeuverApi
     private lateinit var tripProgressApi: MapboxTripProgressApi
@@ -1150,13 +1157,11 @@ open class EmbeddedNavigationView(ctx: Context, act: Activity, bind: MapActivity
 
     // Sends {"group", "id"} of the tapped POI with annotation_tapped.
     private val onPointAnnotationClickListener = OnPointAnnotationClickListener { annotation ->
-        val point = listOfPoints.firstOrNull {
-            it.pointAnnotationOptions?.getPoint()?.latitude() == annotation.point.latitude() &&
-                    it.pointAnnotationOptions?.getPoint()?.longitude() == annotation.point.longitude()
-        } ?: return@OnPointAnnotationClickListener false
+        val (group, id) = poiTaps[annotation.id.toString()]
+            ?: return@OnPointAnnotationClickListener false
 
-        selectedAnnotation = point.id
-        val data = JSONObject().put("group", point.groupName).put("id", point.id).toString()
+        selectedAnnotation = id
+        val data = JSONObject().put("group", group).put("id", id).toString()
         PluginUtilities.sendEvent(MapBoxEvents.ANNOTATION_TAPPED, data)
         false
     }

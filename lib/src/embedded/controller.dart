@@ -114,17 +114,17 @@ class MapBoxNavigationViewController {
         .then<bool>((dynamic result) => result);
   }
 
-  ///Build the Route Used for the Navigation
-  ///
-  /// [wayPoints] must not be null. A collection of [WayPoint](longitude, latitude and name). Must be at least 2 or at most 25. Cannot use drivingWithTraffic mode if more than 3-waypoints.
-  /// [options] options used to generate the route and used while navigating
-  ///
+  /// Pins [wayPoints] on the map as the POI group [groupName], each with
+  /// [image]. They are shown from [minZoom] up (default 8) — the map hides
+  /// them below it, with no further calls; [alwaysVisible] pins show at every
+  /// zoom and aren't hidden by collisions.
   Future<bool> setPOI(
       {required String groupName,
       required String image,
       required double iconSize,
       required List<WayPoint> wayPoints,
-      bool alwaysVisible = false}) async {
+      bool alwaysVisible = false,
+      double? minZoom}) async {
     assert(wayPoints.isNotEmpty);
 
     List<Map<String, Object?>> pointList = [];
@@ -154,6 +154,9 @@ class MapBoxNavigationViewController {
     args["iconSize"] = iconSize;
     args["poi"] = wayPointMap;
     if (alwaysVisible) args["alwaysVisible"] = true;
+    // Hidden below this zoom by the map itself (default 8) — set it once and
+    // let the renderer show and hide the pins; don't re-send on zoom.
+    if (minZoom != null) args["minZoom"] = minZoom;
 
     return await _methodChannel
         .invokeMethod('setPOIs', args)
