@@ -34,11 +34,18 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
     var _mapInitialized = false
     var locationManager = CLLocationManager()
     var _selectedAnnotation: String?
-    var pointAnnotationManager: PointAnnotationManager?
-    // Exempt from the zoom cut-off in onCameraChangeListener, and from collisions.
+    // POIs: one annotation manager (one map layer) per minimum zoom. The
+    // renderer hides a layer below its minzoom, so pins appear and disappear
+    // as the map zooms at no cost. (This used to rebuild every pin on every
+    // camera frame from zoom 8 up.)
+    var poiManagers: [Double: PointAnnotationManager] = [:]
+    // Each group's minimum zoom and annotation ids, to remove just that group.
+    var poiGroups: [String: (minZoom: Double, ids: Set<String>)] = [:]
+    // Annotation id ("group|id", unique per layer) → the group and POI id.
+    var poiTaps: [String: (group: String, id: String)] = [:]
+    // Shown at every zoom, and exempt from collisions.
     var alwaysVisibleManager: PointAnnotationManager?
     var alwaysVisiblePOIs: [String: [PointAnnotation]] = [:]
-    var pois = [MapboxPointAnnotation]()
     var mapMoved = false
     var centerCoords: [Double] = []
     var zoomLevel: Double = 0.0
@@ -161,8 +168,10 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
         locationManager.stopUpdatingHeading()
         locationManager.delegate = nil
 
-        pointAnnotationManager?.delegate = nil
-        pointAnnotationManager = nil
+        for manager in poiManagers.values { manager.delegate = nil }
+        poiManagers.removeAll()
+        poiGroups.removeAll()
+        poiTaps.removeAll()
         alwaysVisibleManager = nil
         navigationRoutes = nil
         navigationMapView?.delegate = nil
@@ -202,8 +211,6 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
         navigationMapView.puckBearing = .heading
 
         let mapView = navigationMapView.mapView
-        pointAnnotationManager = mapView.annotations.makePointAnnotationManager()
-        pointAnnotationManager?.delegate = self
         alwaysVisibleManager = mapView.annotations.makePointAnnotationManager(id: "always_visible_pois")
         alwaysVisibleManager?.iconAllowOverlap = true
         alwaysVisibleManager?.iconIgnorePlacement = true
@@ -260,9 +267,6 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
         mapView.mapboxMap.onEvery(event: .mapIdle) { [weak self] _ in
             self?.addOnMapIdleListener()
         }
-        mapView.mapboxMap.onEvery(event: .cameraChanged) { [weak self] _ in
-            self?.onCameraChangeListener()
-        }
     }
 
     func addOnMapIdleListener() {
@@ -273,14 +277,19 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
         sendEvent(eventType: MapBoxEventType.map_position_changed)
     }
 
-    func onCameraChangeListener() {
+    func poiManager(minZoom: Double) -> PointAnnotationManager {
+        if let manager = poiManagers[minZoom] { return manager }
         let mapView = navigationMapView.mapView
-        let zoom = mapView.cameraState.zoom
-        if zoom < 8 {
-            pointAnnotationManager?.annotations = []
-        } else {
-            pointAnnotationManager?.annotations = pois.flatMap { $0.annotation }
-        }
+        let manager = mapView.annotations.makePointAnnotationManager(id: "trucknav_pois_z\(minZoom)")
+        manager.delegate = self
+        poiManagers[minZoom] = manager
+        applyMinZoom(manager, minZoom)
+        return manager
+    }
+
+    func applyMinZoom(_ manager: PointAnnotationManager, _ minZoom: Double) {
+        try? navigationMapView.mapView.mapboxMap.setLayerProperty(
+            for: manager.layerId, property: "minzoom", value: minZoom)
     }
 
     func addPOIs(arguments: NSDictionary?, result: @escaping FlutterResult) {
@@ -289,7 +298,10 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
         let image = arguments?["icon"] as? String ?? ""
         let groupName = arguments?["group"] as? String ?? ""
         let iconSize = arguments?["iconSize"] as? Double ?? 0.2
+        let alwaysVisible = arguments?["alwaysVisible"] as? Bool == true
+        let minZoom = (arguments?["minZoom"] as? NSNumber)?.doubleValue ?? 8
         guard let imageData = Data(base64Encoded: image) else { return }
+        let known = poiGroups[groupName]?.ids ?? []
 
         // Only track the newly created annotations for this group so that
         // removePOIs never touches annotations belonging to other groups.
@@ -302,7 +314,11 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
                   let oLatitude = point["Latitude"] as? Double,
                   let oLongitude = point["Longitude"] as? Double else { continue }
 
-            var customPointAnnotation = PointAnnotation(id: oID, coordinate: CLLocationCoordinate2D(latitude: oLatitude, longitude: oLongitude))
+            // Ids repeat across groups (a truck stop and a bridge can both be
+            // "12"), and must be unique in a layer: prefix the group.
+            let annotationId = alwaysVisible ? oID : "\(groupName)|\(oID)"
+            if !alwaysVisible && known.contains(annotationId) { continue }
+            var customPointAnnotation = PointAnnotation(id: annotationId, coordinate: CLLocationCoordinate2D(latitude: oLatitude, longitude: oLongitude))
             customPointAnnotation.image = .init(image: UIImage(data: imageData)!, name: groupName)
             customPointAnnotation.iconSize = iconSize
             customPointAnnotation.textField = oName
@@ -322,17 +338,25 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
             newAnnotations.append(customPointAnnotation)
         }
 
-        if arguments?["alwaysVisible"] as? Bool == true {
+        if alwaysVisible {
             alwaysVisiblePOIs[groupName, default: []].append(contentsOf: newAnnotations)
             alwaysVisibleManager?.annotations.append(contentsOf: newAnnotations)
             result(true)
             return
         }
 
-        pois.append(MapboxPointAnnotation(name: groupName, annotation: newAnnotations))
-        var allAnnotations = pointAnnotationManager?.annotations ?? []
-        allAnnotations.append(contentsOf: newAnnotations)
-        pointAnnotationManager?.annotations = allAnnotations
+        guard !newAnnotations.isEmpty else { result(true); return }
+        let groupZoom = poiGroups[groupName]?.minZoom ?? minZoom
+        let manager = poiManager(minZoom: groupZoom)
+        manager.annotations.append(contentsOf: newAnnotations)
+        var ids = known
+        for annotation in newAnnotations {
+            ids.insert(annotation.id)
+            let poiId = String(annotation.id.dropFirst(groupName.count + 1))
+            poiTaps[annotation.id] = (groupName, poiId)
+        }
+        poiGroups[groupName] = (groupZoom, ids)
+        applyMinZoom(manager, groupZoom)
         result(true)
     }
 
@@ -365,11 +389,10 @@ public class FlutterMapboxNavigationView: NavigationFactory, FlutterPlatformView
             result(true)
             return
         }
-        for group in pois where group.name == groupName {
-            let ids = Set(group.annotation.map { $0.id })
-            pointAnnotationManager?.annotations.removeAll { ids.contains($0.id) }
+        if let group = poiGroups.removeValue(forKey: groupName) {
+            poiManagers[group.minZoom]?.annotations.removeAll { group.ids.contains($0.id) }
+            for id in group.ids { poiTaps.removeValue(forKey: id) }
         }
-        pois.removeAll { $0.name == groupName }
         result(true)
     }
 
@@ -609,13 +632,9 @@ extension FlutterMapboxNavigationView: AnnotationInteractionDelegate {
     // Sends {"group", "id"} of the tapped POI with annotation_tapped.
     public func annotationManager(_ manager: AnnotationManager, didDetectTappedAnnotations annotations: [Annotation]) {
         guard let tapped = annotations.first as? PointAnnotation else { return }
-        // Ids repeat across groups; the group's icon image is named after it.
-        let group = pois.first { g in
-            g.annotation.contains { $0.id == tapped.id && $0.image?.name == tapped.image?.name }
-        } ?? pois.first { g in g.annotation.contains { $0.id == tapped.id } }
-        guard let group else { return }
-        _selectedAnnotation = tapped.id
-        let payload = ["group": group.name, "id": tapped.id]
+        guard let poi = poiTaps[tapped.id] else { return }
+        _selectedAnnotation = poi.id
+        let payload = ["group": poi.group, "id": poi.id]
         guard let json = try? JSONSerialization.data(withJSONObject: payload),
               let data = String(data: json, encoding: .utf8) else { return }
         sendEvent(eventType: MapBoxEventType.annotation_tapped, data: data)
